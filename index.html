@@ -202,7 +202,11 @@ async function renderFile(filename, content, mime, encoding, opts) {
 
 async function fetchContent(file) {
   if (!file.truncated) return file.content;
+  // raw_url from a fresh API response is pinned to the file's content SHA
+  // (.../raw/<sha>/<name>), so it is immutable and safe to cache. Never build
+  // an unpinned .../raw/<name> URL: GitHub's CDN serves those stale for minutes.
   const res = await fetch(file.raw_url);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.text();
 }
 
@@ -215,7 +219,16 @@ async function main() {
 
   let gist;
   try {
-    const res = await fetch('https://api.github.com/gists/' + encodeURIComponent(id));
+    // Always get the current revision after `share-file --update`. Anonymous
+    // api.github.com responses are cached for 60s (Cache-Control: public,
+    // max-age=60, s-maxage=60) both by the browser and by GitHub's own edge,
+    // keyed on the URL, so a plain fetch can return the gist as it was before
+    // the update. `no-store` skips the browser cache; the unique query param
+    // (ignored by the API) misses the edge cache. Still one API call per view.
+    // No custom request headers: those would force a CORS preflight.
+    const url = 'https://api.github.com/gists/' + encodeURIComponent(id) +
+                '?_=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) {
       showError('Failed to fetch gist: ' + res.status);
       return;
